@@ -1,0 +1,46 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    // Users Collection Rules
+    match /users/{userId} {
+      // A user can read their own profile; an admin can read any user's profile.
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+
+      // A user can only create their own profile with the default 'user' role.
+      allow create: if isSignedIn()
+                    && request.auth.uid == userId
+                    && request.resource.data.role == 'user'
+                    && request.resource.data.email is string;
+
+      // Nobody can update or delete user profiles from the client-side to prevent role escalation.
+      allow update, delete: if false;
+    }
+
+    // Entries Collection Rules
+    match /entries/{entryId} {
+      allow read, delete: if isSignedIn() && request.auth.uid == resource.data.uid;
+
+      allow create: if isSignedIn()
+                    && request.auth.uid == request.resource.data.uid
+                    && request.resource.data.title is string
+                    && request.resource.data.content is string;
+
+      allow update: if isSignedIn()
+                    && request.auth.uid == resource.data.uid
+                    && request.auth.uid == request.resource.data.uid
+                    && request.resource.data.title is string
+                    && request.resource.data.content is string;
+    }
+  }
+}
