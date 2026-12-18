@@ -1,8 +1,31 @@
 import { cryptoService } from './crypto.js';
 
 const GEMINI_KEY_STORAGE_PREFIX = 'zenDiaryGeminiKey_';
-const GEMINI_MODEL = 'gemini-2.5-flash';
+const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const VALID_MOODS = ['😊', '😐', '😢', '😠', '😮', '😎'];
+
+const GEMINI_RESPONSE_SCHEMA = {
+    type: 'OBJECT',
+    properties: {
+        action: { type: 'STRING', enum: ['create_entry', 'update_entry', 'answer'] },
+        transcript: { type: 'STRING', nullable: true },
+        reply: { type: 'STRING' },
+        entry: {
+            type: 'OBJECT',
+            nullable: true,
+            properties: {
+                targetEntryId: { type: 'STRING', nullable: true },
+                title: { type: 'STRING' },
+                content: { type: 'STRING' },
+                mood: { type: 'STRING', enum: VALID_MOODS },
+                tags: { type: 'ARRAY', items: { type: 'STRING' } },
+                date: { type: 'STRING', nullable: true },
+            },
+            required: ['title', 'content', 'mood', 'tags'],
+        },
+    },
+    required: ['action', 'reply'],
+};
 
 function sanitizeMood(rawMood, fallback = '😊') {
     if (VALID_MOODS.includes(rawMood)) return rawMood;
@@ -407,7 +430,7 @@ export const assistantService = {
         return null;
     },
 
-    async callGemini(promptText, contextEntries, apiKey, { structured = false } = {}) {
+    async callGemini(promptText, contextEntries, apiKey, { structured = false, audio = null } = {}) {
         const trimmedContext = contextEntries.slice(0, 15).map((entry) => {
             const date = new Date(entry.date).toISOString().split('T')[0];
             const tags = (entry.tags || []).join(', ') || 'none';
@@ -417,34 +440,50 @@ export const assistantService = {
 
         const systemInstruction = structured
             ? [
-                'You are the built-in Gemini AI Diary Assistant inside Zen Diary.',
-                'You can: (1) create a new diary entry when the user asks to add/write/create/log/record one, (2) update an existing entry when the user asks to edit/update/append/change one, or (3) summarize/fetch/answer questions about existing entries.',
-                'Always respond with valid JSON matching this exact schema:',
-                '{"action":"create_entry"|"update_entry"|"answer","reply":"string","entry":{"targetEntryId":"string or null","title":"string","content":"string","mood":"one of 😊 😐 😢 😠 😮 😎","tags":["string"],"date":"YYYY-MM-DD or null"}}.',
-                'Rules:',
-                '- For "create_entry": write a concise title (create one if not stated), clean up dictated/spoken text naturally into "content" without inventing events, choose the best matching emoji from 😊 😐 😢 😠 😮 😎, include 1-3 short lowercase tags, and set "date" to YYYY-MM-DD only if the user mentioned a specific date (otherwise null).',
-                '- For "update_entry": set "targetEntryId" to the matching [ID: ...] from the provided entries, and provide the full updated "title", "content", "mood", and "tags" (preserving existing details unless the user asked to replace them).',
-                '- For "answer": set "entry" to null and answer concisely using ONLY facts in the provided diary entries. Never invent entries.',
+                'You are the multilingual Gemini AI Diary Assistant inside Zen Diary.',
+                'The user may speak or type in ANY language or mixed/transliterated language (such as Hindi, Telugu, Hinglish, Tenglish, Tamil, Spanish, or English).',
+                'Regardless of the input language, ALWAYS understand their full intent, emotions, events, people, and details, and ALWAYS write all output fields ("entry.title", "entry.content", "entry.tags", and "reply") in clear, natural, properly structured English.',
+                'Decide the action from the user\'s text or voice audio and respond with structured JSON:',
+                '1) "create_entry": Choose this whenever the user explicitly asks to add/write/create/save/log/record an entry OR naturally shares personal events, thoughts, reflections, or feelings from their day in any language (even if they do not say "add entry").',
+                '   - Translate and structure the entry into polished, readable English: a concise descriptive English "title", well-structured English "content" (organized into clear sentences and paragraphs separated by blank lines when covering multiple thoughts, staying 100% faithful to what was said without inventing details), the best mood emoji from [😊, 😐, 😢, 😠, 😮, 😎], 1-3 short lowercase English "tags", and "date" as YYYY-MM-DD only if a specific date/day was mentioned (otherwise null).',
+                '2) "update_entry": Choose this when the user asks (in any language) to edit, update, append to, or modify an existing entry. Set "targetEntryId" to the matching [ID: ...] from the provided entries and return the full updated English "title", "content", "mood", and "tags".',
+                '3) "answer": Choose this when the user asks (in any language) to summarize, search, fetch, list, or answer questions about existing entries. Set "entry" to null and answer in clear English using ONLY facts present in the provided entries.',
+                'If audio is provided, set "transcript" to the faithful English translation (or verbatim English if already English) of what the user said. Always provide a helpful English "reply" confirming the structured entry or answering the question.',
             ].join(' ')
             : [
                 'You are the built-in AI Diary Assistant inside Zen Diary.',
-                'Your job is to summarize the user\'s diary entries or help them find and reflect on specific entries.',
+                'Your job is to summarize the user\'s diary entries or help them find and reflect on specific entries in clear English.',
                 'Only use facts, dates, moods, tags, and details present in the provided diary entries.',
                 'Never invent entries or details. Keep responses concise, empathetic, and structured with clear bullet points when summarizing.',
                 'Reference entry titles and dates directly when helpful.',
             ].join(' ');
 
         const todayStr = new Date().toISOString().split('T')[0];
+        const requestLabel = audio
+            ? (promptText || 'Listen to the user voice recording in whatever language or mixed language they speak, understand their intent, translate to English, and perform the right diary action with a properly structured English output.')
+            : promptText;
+
         const userMessage = contextEntries.length > 0
-            ? `Today's date: ${todayStr}\nUser request: ${promptText}\n\nRelevant diary entries:\n${trimmedContext}`
-            : `Today's date: ${todayStr}\nUser request: ${promptText}\n\nNo existing diary entries matched.`;
+            ? `Today's date: ${todayStr}\nUser request: ${requestLabel}\n\nExisting diary entries:\n${trimmedContext}`
+            : `Today's date: ${todayStr}\nUser request: ${requestLabel}\n\nNo existing diary entries matched.`;
+
+        const userParts = [{ text: userMessage }];
+        if (audio?.data && audio?.mimeType) {
+            userParts.push({
+                inlineData: {
+                    mimeType: audio.mimeType,
+                    data: audio.data,
+                },
+            });
+        }
 
         const generationConfig = {
-            temperature: structured ? 0.25 : 0.4,
-            maxOutputTokens: 800,
+            maxOutputTokens: 2048,
+            thinkingConfig: { thinkingLevel: 'minimal' },
         };
         if (structured) {
             generationConfig.responseMimeType = 'application/json';
+            generationConfig.responseSchema = GEMINI_RESPONSE_SCHEMA;
         }
 
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -456,7 +495,7 @@ export const assistantService = {
                     parts: [{ text: systemInstruction }],
                 },
                 contents: [
-                    { role: 'user', parts: [{ text: userMessage }] },
+                    { role: 'user', parts: userParts },
                 ],
                 generationConfig,
             }),
@@ -532,6 +571,68 @@ export const assistantService = {
         return null;
     },
 
+    formatMutationReply(parsedReply, mutation) {
+        if (!mutation) return String(parsedReply || '');
+        const { payload, type } = mutation;
+        const verb = type === 'create' ? 'Created' : 'Updated';
+        const tagsText = payload.tags?.length ? payload.tags.map(t => `#${t}`).join(', ') : 'none';
+        const dateText = new Date(payload.date).toLocaleDateString();
+        const previewContent = payload.content.length > 400
+            ? `${payload.content.slice(0, 400).trim()}...`
+            : payload.content;
+        return [
+            String(parsedReply || `${verb} your diary entry.`),
+            '',
+            `- **Title:** ${payload.title}`,
+            `- **Mood:** ${payload.mood}  •  **Date:** ${dateText}`,
+            `- **Tags:** ${tagsText}`,
+            '',
+            previewContent,
+        ].join('\n');
+    },
+
+    async askAudio({ audioBase64, mimeType, entries, uid }) {
+        const apiKey = await this.loadApiKey(uid);
+        if (!apiKey) {
+            throw new Error('Please save your Gemini API key to send voice audio.');
+        }
+        if (!navigator.onLine) {
+            throw new Error('You are offline. Connect to the internet to process voice with Gemini.');
+        }
+
+        const contextPool = entries.slice(0, 12);
+        const rawResponse = await this.callGemini(
+            null,
+            contextPool,
+            apiKey,
+            {
+                structured: true,
+                audio: { data: audioBase64, mimeType },
+            }
+        );
+
+        let parsed;
+        try {
+            parsed = parseGeminiJson(rawResponse);
+        } catch {
+            parsed = { action: 'answer', transcript: null, reply: rawResponse, entry: null };
+        }
+
+        const mutation = this.buildMutationFromGemini(parsed, entries);
+        const transcript = parsed.transcript ? String(parsed.transcript).trim() : null;
+        const matchedFromTranscript = !mutation && transcript
+            ? this.retrieveEntries(entries, transcript).matched
+            : [];
+
+        return {
+            transcript,
+            text: this.formatMutationReply(parsed.reply || rawResponse, mutation),
+            entries: mutation ? [] : matchedFromTranscript,
+            usedGemini: true,
+            mutation,
+        };
+    },
+
     async ask({ query, entries, uid }) {
         const retrieval = this.retrieveEntries(entries, query);
         const apiKey = await this.loadApiKey(uid);
@@ -556,7 +657,7 @@ export const assistantService = {
 
                 const mutation = this.buildMutationFromGemini(parsed, entries);
                 return {
-                    text: String(parsed.reply || rawResponse),
+                    text: this.formatMutationReply(parsed.reply || rawResponse, mutation),
                     entries: mutation ? [] : retrieval.matched,
                     usedGemini: true,
                     mutation,

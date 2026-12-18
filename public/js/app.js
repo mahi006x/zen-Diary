@@ -36,6 +36,12 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     let voiceRecognition = null;
+    let mediaRecorder = null;
+    let mediaStream = null;
+    let audioChunks = [];
+    let recordingTimer = null;
+    let recordingSeconds = 0;
+    let shouldSubmitRecordedAudio = false;
     let isListeningVoice = false;
 
     const mainContent = document.querySelector('.main-content');
@@ -383,15 +389,42 @@ document.addEventListener('DOMContentLoaded', () => {
         return [];
     }
 
-    function stopVoiceRecognition() {
-        if (voiceRecognition && isListeningVoice) {
-            try {
-                voiceRecognition.stop();
-            } catch {
-                // Ignore stop errors if already stopped
-            }
-        }
+    function formatDuration(seconds) {
+        const mins = Math.floor(seconds / 60);
+        const secs = String(seconds % 60).padStart(2, '0');
+        return `${mins}:${secs}`;
+    }
+
+    function blobToBase64(blob) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onloadend = () => {
+                const dataUrl = String(reader.result || '');
+                const commaIdx = dataUrl.indexOf(',');
+                resolve(commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '');
+            };
+            reader.onerror = () => reject(new Error('Could not read recorded audio.'));
+            reader.readAsDataURL(blob);
+        });
+    }
+
+    function pickSupportedAudioMimeType() {
+        if (typeof MediaRecorder === 'undefined') return '';
+        const candidates = [
+            'audio/webm;codecs=opus',
+            'audio/webm',
+            'audio/mp4',
+            'audio/ogg;codecs=opus',
+        ];
+        return candidates.find(type => MediaRecorder.isTypeSupported(type)) || '';
+    }
+
+    function resetVoiceUI() {
         isListeningVoice = false;
+        if (recordingTimer) {
+            clearInterval(recordingTimer);
+            recordingTimer = null;
+        }
         const voiceBtn = document.getElementById('assistant-voice-btn');
         const voiceStatus = document.getElementById('assistant-voice-status');
         if (voiceBtn) {
@@ -401,22 +434,183 @@ document.addEventListener('DOMContentLoaded', () => {
         voiceStatus?.classList.add('hidden');
     }
 
+    function stopVoiceRecognition({ submitAudio = false } = {}) {
+        if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+            shouldSubmitRecordedAudio = submitAudio;
+            try {
+                mediaRecorder.stop();
+            } catch {
+                resetVoiceUI();
+            }
+            return;
+        }
+
+        if (mediaStream) {
+            mediaStream.getTracks().forEach(track => track.stop());
+            mediaStream = null;
+        }
+
+        if (voiceRecognition && isListeningVoice) {
+            try {
+                voiceRecognition.stop();
+            } catch {
+                // Ignore stop errors if already stopped
+            }
+        }
+        resetVoiceUI();
+    }
+
+    async function handleVoiceAudioSubmit(audioBase64, mimeType, durationSec) {
+        if (!state.currentUser || !audioBase64) return;
+
+        const sendBtn = document.getElementById('assistant-send-btn');
+        const voiceBtn = document.getElementById('assistant-voice-btn');
+        const userMsgIdx = state.assistantMessages.length;
+
+        state.assistantMessages.push({ role: 'user', text: `Voice note (${formatDuration(durationSec)})` });
+        state.assistantMessages.push({ role: 'assistant', text: 'Listening & structuring your diary entry...', entries: [], usedGemini: true });
+        if (sendBtn) sendBtn.disabled = true;
+        if (voiceBtn) voiceBtn.disabled = true;
+        viewRenderer.renderAssistant(state);
+
+        try {
+            const reply = await assistantService.askAudio({
+                audioBase64,
+                mimeType,
+                entries: state.entries,
+                uid: state.currentUser.uid,
+            });
+            if (reply.transcript) {
+                state.assistantMessages[userMsgIdx] = {
+                    role: 'user',
+                    text: `"${reply.transcript}"`,
+                };
+            }
+            const mutatedEntries = reply.mutation
+                ? await applyAssistantMutation(reply.mutation)
+                : [];
+            state.assistantMessages[userMsgIdx + 1] = {
+                role: 'assistant',
+                text: reply.text,
+                entries: mutatedEntries.length > 0 ? mutatedEntries : reply.entries,
+                usedGemini: true,
+            };
+        } catch (error) {
+            state.assistantMessages[userMsgIdx + 1] = {
+                role: 'assistant',
+                text: `Could not process voice note: ${error.message}`,
+                entries: [],
+                usedGemini: false,
+            };
+            ui.showToast(error.message, 'error');
+        } finally {
+            if (sendBtn) sendBtn.disabled = false;
+            if (voiceBtn) voiceBtn.disabled = false;
+            viewRenderer.renderAssistant(state);
+        }
+    }
+
+    async function startAudioRecordingForGemini() {
+        const voiceBtn = document.getElementById('assistant-voice-btn');
+        const voiceStatus = document.getElementById('assistant-voice-status');
+        const voiceLabel = document.getElementById('assistant-voice-label');
+
+        try {
+            mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } catch (error) {
+            ui.showToast('Microphone access was denied or unavailable.', 'error');
+            return;
+        }
+
+        const chosenMime = pickSupportedAudioMimeType();
+        audioChunks = [];
+        recordingSeconds = 0;
+        shouldSubmitRecordedAudio = false;
+
+        try {
+            mediaRecorder = chosenMime
+                ? new MediaRecorder(mediaStream, { mimeType: chosenMime })
+                : new MediaRecorder(mediaStream);
+        } catch (error) {
+            mediaStream.getTracks().forEach(t => t.stop());
+            mediaStream = null;
+            ui.showToast('Could not initialize audio recorder.', 'error');
+            return;
+        }
+
+        mediaRecorder.ondataavailable = (event) => {
+            if (event.data && event.data.size > 0) {
+                audioChunks.push(event.data);
+            }
+        };
+
+        mediaRecorder.onstop = async () => {
+            const elapsed = recordingSeconds;
+            const submitFlag = shouldSubmitRecordedAudio;
+            const recordedMime = (mediaRecorder.mimeType || chosenMime || 'audio/webm').split(';')[0];
+            const blob = new Blob(audioChunks, { type: recordedMime });
+
+            if (mediaStream) {
+                mediaStream.getTracks().forEach(track => track.stop());
+                mediaStream = null;
+            }
+            mediaRecorder = null;
+            audioChunks = [];
+            resetVoiceUI();
+
+            if (!submitFlag || blob.size === 0) return;
+
+            try {
+                const audioBase64 = await blobToBase64(blob);
+                await handleVoiceAudioSubmit(audioBase64, recordedMime, elapsed);
+            } catch (error) {
+                ui.showToast(error.message, 'error');
+            }
+        };
+
+        isListeningVoice = true;
+        voiceBtn?.classList.add('recording');
+        voiceBtn?.setAttribute('aria-pressed', 'true');
+        voiceStatus?.classList.remove('hidden');
+        if (voiceLabel) voiceLabel.textContent = 'Recording voice... 0:00 (click Stop & Send when done)';
+
+        recordingTimer = setInterval(() => {
+            recordingSeconds++;
+            if (voiceLabel) {
+                voiceLabel.textContent = `Recording voice... ${formatDuration(recordingSeconds)} (click Stop & Send when done)`;
+            }
+            if (recordingSeconds >= 120) {
+                stopVoiceRecognition({ submitAudio: true });
+            }
+        }, 1000);
+
+        mediaRecorder.start(250);
+    }
+
     function toggleVoiceRecognition() {
         if (isListeningVoice) {
-            stopVoiceRecognition();
+            stopVoiceRecognition({ submitAudio: true });
+            return;
+        }
+
+        // Prefer native audio recording -> Gemini multimodal when Gemini API key is active
+        if (state.hasGeminiKey && navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined') {
+            startAudioRecordingForGemini();
             return;
         }
 
         const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
         if (!SpeechRecognition) {
-            ui.showToast('Voice dictation is not supported in this browser. Try Chrome or Edge.', 'warning');
+            ui.showToast('Voice input requires microphone access or Chrome/Edge speech recognition.', 'warning');
             return;
         }
 
         const inputEl = document.getElementById('assistant-input');
         const voiceBtn = document.getElementById('assistant-voice-btn');
         const voiceStatus = document.getElementById('assistant-voice-status');
+        const voiceLabel = document.getElementById('assistant-voice-label');
         const baseText = inputEl?.value ? `${inputEl.value.trim()} ` : '';
+        let finalizedText = '';
 
         voiceRecognition = new SpeechRecognition();
         voiceRecognition.lang = navigator.language || 'en-US';
@@ -428,15 +622,21 @@ document.addEventListener('DOMContentLoaded', () => {
             voiceBtn?.classList.add('recording');
             voiceBtn?.setAttribute('aria-pressed', 'true');
             voiceStatus?.classList.remove('hidden');
+            if (voiceLabel) voiceLabel.textContent = 'Listening (speech-to-text)...';
         };
 
         voiceRecognition.onresult = (event) => {
-            let transcript = '';
-            for (let i = 0; i < event.results.length; i++) {
-                transcript += event.results[i][0].transcript;
+            let interimText = '';
+            for (let i = event.resultIndex; i < event.results.length; i++) {
+                const piece = event.results[i][0].transcript;
+                if (event.results[i].isFinal) {
+                    finalizedText += piece;
+                } else {
+                    interimText += piece;
+                }
             }
             if (inputEl) {
-                inputEl.value = `${baseText}${transcript}`.trimStart();
+                inputEl.value = `${baseText}${finalizedText}${interimText}`.trimStart();
             }
         };
 
@@ -444,17 +644,17 @@ document.addEventListener('DOMContentLoaded', () => {
             if (event.error !== 'aborted') {
                 ui.showToast(`Voice recognition error: ${event.error}`, 'error');
             }
-            stopVoiceRecognition();
+            resetVoiceUI();
         };
 
         voiceRecognition.onend = () => {
-            stopVoiceRecognition();
+            resetVoiceUI();
         };
 
         try {
             voiceRecognition.start();
-        } catch (error) {
-            stopVoiceRecognition();
+        } catch {
+            resetVoiceUI();
             ui.showToast('Could not start voice dictation.', 'error');
         }
     }
@@ -672,6 +872,8 @@ document.addEventListener('DOMContentLoaded', () => {
         });
 
         document.getElementById('assistant-voice-btn')?.addEventListener('click', toggleVoiceRecognition);
+        document.getElementById('assistant-voice-send-btn')?.addEventListener('click', () => stopVoiceRecognition({ submitAudio: true }));
+        document.getElementById('assistant-voice-cancel-btn')?.addEventListener('click', () => stopVoiceRecognition({ submitAudio: false }));
 
         document.getElementById('assistant-form')?.addEventListener('submit', (e) => {
             e.preventDefault();

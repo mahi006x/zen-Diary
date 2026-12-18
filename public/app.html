@@ -150,9 +150,9 @@
                                 <summary>How to connect &amp; use Gemini Diary Chat</summary>
                                 <div class="assistant-guide-body">
                                     <ul>
-                                        <li><strong>Create an entry (Text or Voice):</strong> Type or click the microphone button and say <em>"Add entry: Today I learned something new and felt proud"</em>. Title, mood, and tags are added and synced locally automatically.</li>
-                                        <li><strong>Update an entry:</strong> Say <em>"Update my latest entry: ..."</em> or <em>"Update entry 'Morning Run' to change mood to 😎"</em>.</li>
-                                        <li><strong>Summarize or fetch:</strong> Ask <em>"Summarize my last 5 entries"</em>, <em>"Summarize this month"</em>, or <em>"Find entries tagged gratitude"</em>, then click any returned card to open it.</li>
+                                        <li><strong>Create by Voice (Any Language → Structured English):</strong> Click the microphone icon, speak naturally in <strong>English, Hindi, Telugu, or any mixed language</strong>, then click <strong>Stop &amp; Send</strong>. Gemini understands your voice and creates a properly structured English entry automatically.</li>
+                                        <li><strong>Create or Update by Text:</strong> Type naturally (e.g. <em>"Had coffee with Sam and felt grateful"</em> or <em>"Update my latest entry to add..."</em>) and press <strong>Send</strong>.</li>
+                                        <li><strong>Summarize or Fetch:</strong> Ask <em>"Summarize my last 5 entries"</em>, <em>"Summarize this month"</em>, or <em>"Find entries tagged gratitude"</em>, then click any returned card to open it.</li>
                                         <li><strong>Manage API key:</strong> Click <strong>API Key</strong> above (or open <strong>Settings</strong>) to change or remove your Gemini key anytime.</li>
                                     </ul>
                                 </div>
@@ -167,7 +167,13 @@
 
                             <div id="assistant-messages" class="assistant-messages" aria-live="polite"></div>
 
-                            <p id="assistant-voice-status" class="assistant-voice-status hidden" role="status">Listening... speak now, then click mic or Send.</p>
+                            <div id="assistant-voice-status" class="assistant-voice-bar hidden" role="status">
+                                <span id="assistant-voice-label">Recording voice... 0:00</span>
+                                <div class="assistant-voice-actions">
+                                    <button type="button" id="assistant-voice-send-btn" class="btn btn-primary btn-sm">Stop &amp; Send</button>
+                                    <button type="button" id="assistant-voice-cancel-btn" class="btn btn-sm">Cancel</button>
+                                </div>
+                            </div>
 
                             <form id="assistant-form" class="assistant-input-bar">
                                 <input
