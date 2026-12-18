@@ -1053,10 +1053,6 @@ html.dark .nav-item.active {
     gap: 0.75rem;
 }
 
-.landing-theme-btn {
-    padding: 0.55rem 0.65rem;
-}
-
 .btn-lg {
     padding: 0.8rem 1.5rem;
     font-size: 1rem;

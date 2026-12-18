@@ -1,3 +1,4 @@
+
 {
   "firestore": {
     "database": "(default)",
@@ -6,15 +7,18 @@
     "indexes": "firestore.indexes.json"
   },
   "hosting": {
+    "site": "diary-7a332",
     "public": "public",
     "ignore": [
       "firebase.json",
       "**/.*",
       "**/node_modules/**"
     ],
-    "rewrites": [{
-      "source": "!{/js/**,*.js,/css/**,*.css,*.html,*.ico,*.svg,*.png}",
-      "destination": "/index.html"
-    }]
+    "rewrites": [
+      {
+        "source": "!{/js/**,*.js,/css/**,*.css,*.html,*.ico,*.svg,*.png}",
+        "destination": "/index.html"
+      }
+    ]
   }
 }
